@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP32-C6 LED Controller</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center;
+      padding: 22px; font-family: Arial, sans-serif;
+      background: linear-gradient(135deg, #101827, #1d3557); color: #f8fafc;
+    }
+    .panel {
+      width: min(100%, 430px); background: #fff; color: #172033;
+      border-radius: 22px; padding: 26px; box-shadow: 0 18px 50px #0005;
+    }
+    h1 { margin: 0 0 7px; font-size: 25px; }
+    .sub { color: #64748b; margin: 0 0 22px; line-height: 1.45; }
+    .status {
+      display: flex; align-items: center; gap: 10px; padding: 12px 14px;
+      border-radius: 12px; background: #f1f5f9; margin-bottom: 18px;
+      font-size: 14px; font-weight: 700;
+    }
+    .dot { width: 11px; height: 11px; border-radius: 50%; background: #ef4444; }
+    .dot.connected { background: #16a34a; box-shadow: 0 0 0 4px #16a34a22; }
+    .bulb {
+      margin: 16px 0; padding: 24px; text-align: center;
+      border-radius: 16px; background: #f8fafc;
+    }
+    .bulb-icon { font-size: 64px; filter: grayscale(1); transition: .2s; }
+    .bulb-icon.on { filter: none; text-shadow: 0 0 25px #facc15; }
+    .state { margin-top: 8px; font-weight: 800; font-size: 20px; }
+    .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 18px; }
+    button {
+      border: 0; border-radius: 12px; padding: 16px 10px; color: white;
+      font-size: 16px; font-weight: 800; cursor: pointer;
+    }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    #onBtn { background: #16a34a; }
+    #offBtn { background: #dc2626; }
+    .info { margin-top: 18px; padding: 12px; background: #f1f5f9; border-radius: 12px; }
+    .label { color: #64748b; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+    #lastMessage { margin-top: 5px; font-weight: 700; overflow-wrap: anywhere; }
+    .small { color: #64748b; font-size: 12px; line-height: 1.5; margin: 16px 0 0; }
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <h1>ESP32-C6 LED Controller</h1>
+    <p class="sub">Control your Wokwi LED through the HiveMQ MQTT broker.</p>
+
+    <div class="status">
+      <span id="connectionDot" class="dot"></span>
+      <span id="connectionText">Connecting to MQTT…</span>
+    </div>
+
+    <section class="bulb">
+      <div id="bulbIcon" class="bulb-icon">💡</div>
+      <div id="ledState" class="state">LED state: Unknown</div>
+    </section>
+
+    <div class="buttons">
+      <button id="onBtn" disabled>LED ON</button>
+      <button id="offBtn" disabled>LED OFF</button>
+    </div>
+
+    <div class="info">
+      <div class="label">Latest ESP32 status message</div>
+      <div id="lastMessage">Waiting for status…</div>
+    </div>
+
+    <p class="small">
+      Keep the Wokwi simulation running. This page uses a public MQTT broker
+      for learning; do not use it to control real appliances or send private data.
+    </p>
+  </main>
+
+  <script>
+    // Same MQTT topics used in your ESP32 sketch
+    const COMMAND_TOPIC = "esp32c6-lab-20261210-7f3a/led/command";
+    const STATUS_TOPIC  = "esp32c6-lab-20261210-7f3a/led/status";
+
+    // Secure MQTT over WebSockets (TLS)
+    const BROKER_URL = "wss://broker.hivemq.com:8884/mqtt";
+
+    const connectionDot = document.getElementById("connectionDot");
+    const connectionText = document.getElementById("connectionText");
+    const onBtn = document.getElementById("onBtn");
+    const offBtn = document.getElementById("offBtn");
+    const ledState = document.getElementById("ledState");
+    const bulbIcon = document.getElementById("bulbIcon");
+    const lastMessage = document.getElementById("lastMessage");
+
+    // A fresh client ID helps prevent collisions on the public broker.
+    const clientId = "WebLED_" + Math.random().toString(16).slice(2, 10);
+
+    const client = mqtt.connect(BROKER_URL, {
+      clientId,
+      clean: true,
+      connectTimeout: 10000,
+      reconnectPeriod: 3000
+    });
+
+    function setConnected(connected) {
+      connectionDot.classList.toggle("connected", connected);
+      connectionText.textContent = connected ? "Connected to HiveMQ" : "Disconnected — reconnecting…";
+      onBtn.disabled = !connected;
+      offBtn.disabled = !connected;
+    }
+
+    client.on("connect", () => {
+      setConnected(true);
+      client.subscribe(STATUS_TOPIC, { qos: 0 }, (err) => {
+        if (err) {
+          lastMessage.textContent = "Subscription error: " + err.message;
+        } else {
+          lastMessage.textContent = "Connected. Waiting for ESP32 status…";
+        }
+      });
+    });
+
+    client.on("reconnect", () => setConnected(false));
+    client.on("close", () => setConnected(false));
+    client.on("error", (err) => {
+      connectionText.textContent = "MQTT error: " + err.message;
+      setConnected(false);
+    });
+
+    client.on("message", (topic, payload) => {
+      const message = payload.toString().trim();
+      lastMessage.textContent = topic + " → " + message;
+      if (topic === STATUS_TOPIC && (message === "ON" || message === "OFF")) {
+        ledState.textContent = "LED state: " + message;
+        bulbIcon.classList.toggle("on", message === "ON");
+      }
+    });
+
+    function sendCommand(command) {
+      if (!client.connected) return;
+      client.publish(COMMAND_TOPIC, command, { qos: 0, retain: false }, (err) => {
+        if (err) lastMessage.textContent = "Publish failed: " + err.message;
+        else lastMessage.textContent = "Command sent: " + command + " (waiting for ESP32 status…)";
+      });
+    }
+
+    onBtn.addEventListener("click", () => sendCommand("ON"));
+    offBtn.addEventListener("click", () => sendCommand("OFF"));
+  </script>
+</body>
+</html>
